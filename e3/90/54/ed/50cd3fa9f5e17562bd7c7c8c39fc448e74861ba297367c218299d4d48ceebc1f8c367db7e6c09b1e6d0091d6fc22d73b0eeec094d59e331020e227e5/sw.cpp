@@ -286,6 +286,7 @@ thread_local absl::BitGen SharedBitGen::bit_gen_ = [](){
         t.patch("src/core/tsi/ssl_transport_security_utils.cc", "X509_NAME* crl_issuer_name", "auto crl_issuer_name");
         t.patch("src/core/tsi/ssl_transport_security_utils.cc", "X509_NAME* issuer", "auto issuer");
         t.patch("src/core/tsi/ssl_transport_security_utils.cc", "ASN1_OCTET_STRING* akid", "const ASN1_OCTET_STRING * akid");
+        t.patch("src/core/tsi/ssl_transport_security_utils.cc", "X509_NAME* subject_name", "auto subject_name");
         t.patch("src/core/tsi/ssl_transport_security.cc", "X509_NAME* subject_name", "auto subject_name");
         t.patch("src/core/tsi/ssl_transport_security.cc", "X509_NAME_ENTRY* common_name_entry", "const X509_NAME_ENTRY * common_name_entry");
         t.patch("src/core/tsi/ssl_transport_security.cc", "ASN1_STRING* common_name_asn1", "const ASN1_STRING * common_name_asn1");
@@ -301,6 +302,7 @@ thread_local absl::BitGen SharedBitGen::bit_gen_ = [](){
         t -= "src/cpp/common/insecure_create_auth_context.cc";
         t -= "src/cpp/server/admin/.*"_rr;
         t -= "src/cpp/server/csds/.*"_rr;
+        t -= "src/cpp/server/load_reporter/.*"_rr;
         t -= "src/cpp/ext/gcp.*"_rr;
         //t -= "src/cpp/ext/gcp/observability.*"_rr;
         t -= "src/cpp/ext/otel.*"_rr;
