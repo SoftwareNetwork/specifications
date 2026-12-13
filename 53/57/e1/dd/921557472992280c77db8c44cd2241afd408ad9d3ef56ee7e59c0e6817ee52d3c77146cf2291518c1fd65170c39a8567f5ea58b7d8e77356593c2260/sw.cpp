@@ -1,9 +1,11 @@
+using library_type = StaticLibraryTarget;
+
 struct LlvmTargets
 {
-    using Targets = std::map<std::string, std::vector<StaticLibraryTarget*>>;
+    using Targets = std::map<std::string, std::vector<library_type*>>;
 
-    StaticLibraryTarget *demangle;
-    StaticLibraryTarget *support;
+    library_type *demangle;
+    library_type *support;
     Targets arch_targets;
 
     auto tablegen(const DependencyPtr &UTablegen, NativeExecutedTarget &t, const std::string &in,
@@ -142,11 +144,11 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     //    "X86",
     //};
 
-    auto &siphash = llvm_project.template addTarget<StaticLibraryTarget>("third_party.siphash");
+    auto &siphash = llvm_project.template addTarget<library_type>("third_party.siphash");
     siphash += "third-party/siphash/.*"_rr;
     siphash.Public += "third-party/siphash/include"_idir;
 
-    auto &demangle = llvm.template addTarget<StaticLibraryTarget>("Demangle");
+    auto &demangle = llvm.template addTarget<library_type>("Demangle");
     targets.demangle = &demangle;
     {
         demangle.setChecks("support");
@@ -230,7 +232,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         demangle.configureFile("include/llvm/Config/abi-breaking.h.cmake", "llvm/Config/abi-breaking.h");
     }
 
-    auto &libc_includes = libc.template addTarget<StaticLibraryTarget>("libc_includes");
+    auto &libc_includes = libc.template addTarget<library_type>("libc_includes");
     {
         auto &t = libc_includes;
         t +=
@@ -241,7 +243,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     }
 
     //
-    auto &Support = llvm.template addTarget<StaticLibraryTarget>("Support");
+    auto &Support = llvm.template addTarget<library_type>("Support");
     targets.support = &Support;
     {
         Support +=
@@ -249,9 +251,20 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
             "lib/Support/.*"_rr;
         Support -= "lib/Support/rpmalloc/.*"_rr;
 
+        Support -= "lib/Support/BLAKE3/.*"_rr;
+        Support += "lib/Support/BLAKE3/blake3.c";
+        Support += "lib/Support/BLAKE3/blake3_dispatch.c";
+        Support += "lib/Support/BLAKE3/blake3_neon.c";
+        Support += "lib/Support/BLAKE3/blake3_portable.c";
+        Support += "BLAKE3_NO_AVX512"_def;
+        Support += "BLAKE3_NO_AVX2"_def;
+        Support += "BLAKE3_NO_SSE41"_def;
+        Support += "BLAKE3_NO_SSE2"_def;
+
         Support.Private += "lib"_id;
         Support.Public += "include"_id;
 
+        Support.Protected += "LLVM_ENABLE_LLVM_EXPORT_ANNOTATIONS"_def; // can be just sw::Static too?
         Support.Protected += sw::Static, "LLVM_BUILD_STATIC"_def;
         Support.Protected += sw::Shared, "LLVM_EXPORTS"_def;
 
@@ -268,18 +281,19 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
 
         if (Support.getBuildSettings().TargetOS.Type == OSType::Windows)
         {
-            Support += "advapi32.lib"_slib;
-            Support += "ole32.lib"_slib;
-            Support += "shell32.lib"_slib;
-            Support += "uuid.lib"_slib;
-            Support += "ntdll.lib"_slib;
+            Support.Public += "advapi32.lib"_slib;
+            Support.Public += "ole32.lib"_slib;
+            Support.Public += "shell32.lib"_slib;
+            Support.Public += "uuid.lib"_slib;
+            Support.Public += "ntdll.lib"_slib;
+            Support.Public += "ws2_32.lib"_slib;
         }
 
         //Support.patch("lib/Support/AArch64TargetParser.cpp", "../../include/", "");
     }
 
     //
-    auto &Tablegen = llvm.template addTarget<StaticLibraryTarget>("Tablegen");
+    auto &Tablegen = llvm.template addTarget<library_type>("Tablegen");
     Tablegen += "lib/TableGen/.*"_rr;
     Tablegen.Public += Support;
 
@@ -298,14 +312,14 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         targets.tablegen(std::make_shared<Dependency>(UTablegen), t, in, out, args, add_target_idir, idirs);
     };
 
-    auto &min_gen = llvm.template addTarget<StaticLibraryTarget>("min_gen");
+    auto &min_gen = llvm.template addTarget<library_type>("min_gen");
     min_gen.HeaderOnly = true;
     tablegen0(UMinTablegen, min_gen, "include/llvm/CodeGen/ValueTypes.td", "llvm/CodeGen/GenVT.inc", { "-gen-vt" });
 
     //
-    auto &LLVMCodeGenTypes = llvm.template addTarget<StaticLibraryTarget>("LLVMCodeGenTypes");
-    LLVMCodeGenTypes += "lib/CodeGenTypes/.*"_rr;
-    LLVMCodeGenTypes.Public += Support, min_gen;
+    auto &CodeGenTypes = llvm.template addTarget<library_type>("CodeGenTypes");
+    CodeGenTypes += "lib/CodeGenTypes/.*"_rr;
+    CodeGenTypes.Public += Support, min_gen;
 
     //
     auto &UTablegen = llvm.template addTarget<ExecutableTarget>("Utils.Tablegen");
@@ -315,7 +329,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     UTablegen -= "utils/TableGen/llvm-min-tblgen.cpp";
     UTablegen -= "utils/TableGen/.*\\.def"_rr;
     //UTablegen += "lib/Target/X86/Disassembler/X86DisassemblerDecoderCommon.h";
-    UTablegen.Public += TablegenBasic, LLVMCodeGenTypes;
+    UTablegen.Public += TablegenBasic, CodeGenTypes;
 
     auto tablegen = [&](auto &t, const std::string &in,
         const std::string &out, const Strings &args,
@@ -325,31 +339,36 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     };
 
     //
-    auto &BinaryFormat = llvm.template addTarget<StaticLibraryTarget>("BinaryFormat");
+    auto &BinaryFormat = llvm.template addTarget<library_type>("BinaryFormat");
     BinaryFormat += "lib/BinaryFormat/.*"_rr;
     BinaryFormat.Public += Support;
 
     //
-    auto &TextAPI = llvm.template addTarget<StaticLibraryTarget>("TextAPI");
+    auto &Plugins = llvm.template addTarget<library_type>("Plugins");
+    Plugins += "lib/Plugins/.*"_rr;
+    Plugins.Public += Support;
+
+    //
+    auto &TextAPI = llvm.template addTarget<library_type>("TextAPI");
     TextAPI += "lib/TextAPI/.*"_rr;
     TextAPI += BinaryFormat;
 
     //
-    auto &MC = llvm.template addTarget<StaticLibraryTarget>("MC");
+    auto &MC = llvm.template addTarget<library_type>("MC");
     MC += "lib/MC/[^/]*"_rr;
     MC.Public += Support;
 
     //
-    auto &MCParser = MC.template addTarget<StaticLibraryTarget>("Parser");
+    auto &MCParser = MC.template addTarget<library_type>("Parser");
     MCParser += "lib/MC/MCParser/.*"_rr;
     MCParser.Public += MC;
 
     //
-    auto &MCDisassembler = MC.template addTarget<StaticLibraryTarget>("Disassembler");
+    auto &MCDisassembler = MC.template addTarget<library_type>("Disassembler");
     MCDisassembler += "lib/MC/MCDisassembler/.*"_rr;
     MCDisassembler.Public += MC;
 
-    auto &intrinsics_gen = llvm.template addTarget<StaticLibraryTarget>("intrinsics_gen");
+    auto &intrinsics_gen = llvm.template addTarget<library_type>("intrinsics_gen");
     {
         intrinsics_gen.HeaderOnly = true;
         intrinsics_gen.Public += min_gen;
@@ -387,260 +406,112 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     }
 
     //
-    auto &BitstreamReader = llvm.template addTarget<StaticLibraryTarget>("Bitstream.Reader");
+    auto &BitstreamReader = llvm.template addTarget<library_type>("Bitstream.Reader");
     BitstreamReader += "lib/Bitstream/Reader/.*"_rr;
     BitstreamReader.Public += Support;
 
     //
-    auto &Remarks = llvm.template addTarget<StaticLibraryTarget>("Remarks");
+    auto &Remarks = llvm.template addTarget<library_type>("Remarks");
     Remarks += "lib/Remarks/.*"_rr;
     Remarks.Public += BitstreamReader;
 
     //
-    auto &Core = llvm.template addTarget<StaticLibraryTarget>("Core");
+    auto &Core = llvm.template addTarget<library_type>("Core");
     Core += "include/llvm/IR/.*\\.td"_rr, "lib/IR/.*"_rr;
     Core.Public += Support, BinaryFormat, intrinsics_gen, Remarks;
 
     //
-    auto &AsmParser = llvm.template addTarget<StaticLibraryTarget>("AsmParser");
+    auto &ABI = llvm.template addTarget<library_type>("ABI");
+    ABI += "lib/ABI/.*"_rr;
+    ABI.Public += Core;
+
+    //
+    auto &AsmParser = llvm.template addTarget<library_type>("AsmParser");
     AsmParser += "lib/AsmParser/.*"_rr;
     AsmParser.Public += Core;
 
     //
-    auto &BitReader = llvm.template addTarget<StaticLibraryTarget>("BitReader");
+    auto &BitReader = llvm.template addTarget<library_type>("BitReader");
     BitReader += "lib/Bitcode/Reader/.*"_rr;
     BitReader += BitstreamReader;
     BitReader.Public += Core;
 
     //
-    auto &LineEditor = llvm.template addTarget<StaticLibraryTarget>("LineEditor");
+    auto &LineEditor = llvm.template addTarget<library_type>("LineEditor");
     LineEditor += "lib/LineEditor/.*"_rr;
     LineEditor.Public += Support;
 
     //
-    auto &Option = llvm.template addTarget<StaticLibraryTarget>("Option");
+    auto &Option = llvm.template addTarget<library_type>("Option");
     Option += "lib/Option/.*"_rr;
     Option.Public += Support;
 
     //
-    auto &ProfileData = llvm.template addTarget<StaticLibraryTarget>("ProfileData");
+    auto &ProfileData = llvm.template addTarget<library_type>("ProfileData");
     ProfileData += "lib/ProfileData/[^/]*"_rr;
     ProfileData.Public += Core;
 
     //
-    auto &DebugInfoMSF = llvm.template addTarget<StaticLibraryTarget>("DebugInfo.MSF");
+    auto &DebugInfoMSF = llvm.template addTarget<library_type>("DebugInfo.MSF");
     DebugInfoMSF += "lib/DebugInfo/MSF/.*"_rr;
     DebugInfoMSF.Public += Support;
 
     //
-    auto &DebugInfoCodeView = llvm.template addTarget<StaticLibraryTarget>("DebugInfo.CodeView");
+    auto &DebugInfoCodeView = llvm.template addTarget<library_type>("DebugInfo.CodeView");
     DebugInfoCodeView += "lib/DebugInfo/CodeView/.*"_rr;
     DebugInfoCodeView.Public += DebugInfoMSF;
 
     //
-    auto &DebugInfoPDB = llvm.template addTarget<StaticLibraryTarget>("DebugInfo.PDB");
+    auto &DebugInfoPDB = llvm.template addTarget<library_type>("DebugInfo.PDB");
     DebugInfoPDB += "lib/DebugInfo/PDB/.*"_rr;
     DebugInfoPDB -= "lib/DebugInfo/PDB/DIA/.*"_rr;
     DebugInfoPDB.Public += DebugInfoMSF, DebugInfoCodeView;
 
     //
-    auto &Object = llvm.template addTarget<StaticLibraryTarget>("Object");
+    auto &Object = llvm.template addTarget<library_type>("Object");
     Object += "lib/Object/.*"_rr;
     Object += TextAPI;
     Object.Public += BitReader, Core, MCParser;
 
     //
-    auto &DebugInfoDWARF = llvm.template addTarget<StaticLibraryTarget>("DebugInfo.DWARF");
+    auto &DebugInfoDWARF = llvm.template addTarget<library_type>("DebugInfo.DWARF");
     DebugInfoDWARF += "lib/DebugInfo/DWARF/.*"_rr;
     DebugInfoDWARF.Public += Object;
 
     //
-    auto &Analysis = llvm.template addTarget<StaticLibraryTarget>("Analysis");
+    auto &Analysis = llvm.template addTarget<library_type>("Analysis");
     Analysis += "lib/Analysis/.*"_rr;
     //Analysis -= "lib/Analysis/TFUtils.cpp";
     Analysis.Public += Object, ProfileData;
     tablegen(Analysis, "include/llvm/Analysis/TargetLibraryInfo.td", "llvm/Analysis/TargetLibraryInfo.inc", {"-gen-target-library-info"});
 
     //
-    auto &IRPrinter = llvm.template addTarget<StaticLibraryTarget>("IRPrinter");
+    auto &SandboxIR = llvm.template addTarget<library_type>("SandboxIR");
+    SandboxIR += "lib/SandboxIR/.*"_rr;
+    SandboxIR.Public += Analysis, Core;
+
+    //
+    auto &IRPrinter = llvm.template addTarget<library_type>("IRPrinter");
     IRPrinter += "lib/IRPrinter/.*"_rr;
     IRPrinter.Public += Analysis, Core;
 
     //
-    auto &BitWriter = llvm.template addTarget<StaticLibraryTarget>("BitWriter");
+    auto &BitWriter = llvm.template addTarget<library_type>("BitWriter");
     BitWriter += "lib/Bitcode/Writer/.*"_rr;
     BitWriter.Public += Analysis;
 
     //
-    auto &TransformUtils = llvm.template addTarget<StaticLibraryTarget>("TransformUtils");
+    auto &CGData = llvm.template addTarget<library_type>("CGData");
+    CGData += "lib/CGData/.*"_rr;
+    CGData.Public += BitReader, BitWriter, Core, Object;
+
+    //
+    auto &TransformUtils = llvm.template addTarget<library_type>("TransformUtils");
     TransformUtils += "lib/Transforms/Utils/.*"_rr;
     TransformUtils.Public += Analysis;
 
     //
-    auto &FrontendOpenMP = llvm.template addTarget<StaticLibraryTarget>("Frontend.OpenMP");
-    FrontendOpenMP += "lib/Frontend/OpenMP/.*"_rr;
-    FrontendOpenMP.Public += TransformUtils;
-    tablegen(FrontendOpenMP, "include/llvm/Frontend/OpenMP/OMP.td", "llvm/Frontend/OpenMP/OMP.inc", { "-gen-directive-impl" });
-    tablegen(FrontendOpenMP, "include/llvm/Frontend/OpenMP/OMP.td", "llvm/Frontend/OpenMP/OMP.h.inc", { "-gen-directive-decl" });
-    tablegen(FrontendOpenMP, "include/llvm/Frontend/OpenMP/OMP.td", "OMP.cpp", { "-gen-directive-impl" });
-
-    auto &FrontendHLSL = llvm.template addTarget<StaticLibraryTarget>("Frontend.HLSL");
-    FrontendHLSL += "lib/Frontend/HLSL/.*"_rr;
-    FrontendHLSL.Public += Core;
-
-    auto &FrontendOpenACC = llvm.template addTarget<StaticLibraryTarget>("Frontend.OpenACC");
-    FrontendOpenACC += "lib/Frontend/OpenACC/.*"_rr;
-    auto &FrontendOpenACCGen = llvm.template addTarget<StaticLibraryTarget>("Frontend.OpenACC.Gen");
-    tablegen(FrontendOpenACCGen, "include/llvm/Frontend/OpenACC/ACC.td", "llvm/Frontend/OpenACC/ACC.inc", { "-gen-directive-impl" });
-    tablegen(FrontendOpenACCGen, "include/llvm/Frontend/OpenACC/ACC.td", "llvm/Frontend/OpenACC/ACC.h.inc", { "-gen-directive-decl" });
-    FrontendOpenACC.Public += Core, FrontendOpenACCGen;
-
-    //
-    auto &Linker = llvm.template addTarget<StaticLibraryTarget>("Linker");
-    Linker += "lib/Linker/.*"_rr;
-    Linker.Public += TransformUtils;
-
-    //
-    auto &AggressiveInstCombine = llvm.template addTarget<StaticLibraryTarget>("AggressiveInstCombine");
-    AggressiveInstCombine += "lib/Transforms/AggressiveInstCombine/.*"_rr;
-    AggressiveInstCombine.Public += TransformUtils;
-
-    //
-    auto &InstCombine = llvm.template addTarget<StaticLibraryTarget>("InstCombine");
-    InstCombine += "lib/Transforms/InstCombine/.*"_rr;
-    InstCombine.Public += TransformUtils;
-    //tablegen(InstCombine, "lib/Transforms/InstCombine/InstCombineTables.td", "InstCombineTables.inc", { "-gen-searchable-tables" });
-
-    //
-    auto &Instrumentation = llvm.template addTarget<StaticLibraryTarget>("Instrumentation");
-    Instrumentation += "lib/Transforms/Instrumentation/.*"_rr;
-    Instrumentation.Public += TransformUtils;
-
-    //
-    auto &ScalarOpts = llvm.template addTarget<StaticLibraryTarget>("ScalarOpts");
-    ScalarOpts += "lib/Transforms/Scalar/.*"_rr;
-    ScalarOpts.Public += InstCombine;
-
-    //
-    auto &Vectorize = llvm.template addTarget<StaticLibraryTarget>("Vectorize");
-    Vectorize += "lib/Transforms/Vectorize/.*"_rr;
-    Vectorize.Public += TransformUtils;
-
-    //
-    auto &ObjCARCOpts = llvm.template addTarget<StaticLibraryTarget>("ObjCARCOpts");
-    ObjCARCOpts += "lib/Transforms/ObjCARC/.*"_rr;
-    ObjCARCOpts.Public += TransformUtils;
-
-    //
-    auto &CFGuard = llvm.template addTarget<StaticLibraryTarget>("CFGuard");
-    CFGuard += "lib/Transforms/CFGuard/.*"_rr;
-    CFGuard.Public += Core;
-
-    //
-    auto &HipStdPar = llvm.template addTarget<StaticLibraryTarget>("HipStdPar");
-    HipStdPar += "lib/Transforms/HipStdPar/.*"_rr;
-    HipStdPar.Public += Analysis, Core, TransformUtils;
-
-    //
-    auto &ObjectYAML = llvm.template addTarget<StaticLibraryTarget>("ObjectYAML");
-    ObjectYAML += "lib/ObjectYAML/.*"_rr;
-    ObjectYAML.Public += DebugInfoCodeView;
-
-    //
-    auto &LibDriver = llvm.template addTarget<StaticLibraryTarget>("LibDriver");
-    LibDriver += "lib/ToolDrivers/llvm-lib/.*"_rr;
-    LibDriver.Public += Object, Option;
-    tablegen(LibDriver, "lib/ToolDrivers/llvm-lib/Options.td", "Options.inc", { "-gen-opt-parser-defs" });
-
-    //
-    auto &IRReader = llvm.template addTarget<StaticLibraryTarget>("IRReader");
-    IRReader += "lib/IRReader/.*"_rr;
-    IRReader.Public += AsmParser, BitReader;
-
-    //
-    auto &ipo = llvm.template addTarget<StaticLibraryTarget>("ipo");
-    ipo += "lib/Transforms/IPO/.*"_rr;
-    ipo.Public += BitWriter, FrontendOpenMP, IRReader, InstCombine, Instrumentation, Linker,
-        Object, ScalarOpts, Vectorize;
-    // var LLVM_INSTRUMENTOR_RUNTIME_HELPER
-    ipo.configureFile("include/llvm/Transforms/IPO/InstrumentorVariables.inc.in", "llvm/Transforms/IPO/InstrumentorVariables.inc");
-
-    //
-    auto &Coroutines = llvm.template addTarget<StaticLibraryTarget>("Coroutines");
-    Coroutines += "lib/Transforms/Coroutines/.*"_rr;
-    Coroutines.Public += ipo;
-
-    //
-    //auto &HelloWorldPass = llvm.template addTarget<StaticLibraryTarget>("Hello");
-    //HelloWorldPass += "lib/Transforms/Hello/.*"_rr;
-    //HelloWorldPass.Public += Core;
-
-    //
-    auto &Coverage = llvm.template addTarget<StaticLibraryTarget>("Coverage");
-    Coverage += "lib/ProfileData/Coverage/.*"_rr;
-    Coverage.Public += Object, ProfileData;
-
-    //
-    auto &Symbolize = llvm.template addTarget<StaticLibraryTarget>("Symbolize");
-    Symbolize += "lib/DebugInfo/Symbolize/.*"_rr;
-    Symbolize.Public += Object, DebugInfoDWARF, DebugInfoPDB;
-
-    //
-    auto &RuntimeDyld = llvm.template addTarget<StaticLibraryTarget>("RuntimeDyld");
-    RuntimeDyld += "lib/ExecutionEngine/RuntimeDyld/.*"_rr;
-    RuntimeDyld.Public += Object;
-
-    //
-    auto &Target = llvm.template addTarget<StaticLibraryTarget>("Target");
-    Target += "lib/Target/[^/]*"_rr;
-    Target.Public += Analysis;
-
-    //
-    auto &CodeGen = llvm.template addTarget<StaticLibraryTarget>("CodeGen");
-    CodeGen += "lib/CodeGen/[^/]*"_rr;
-    CodeGen += "lib/CodeGen/LiveDebugValues/.*"_rr;
-    CodeGen.Public += BitReader, BitWriter, ScalarOpts, Target;
-
-    //
-    auto &AsmPrinter = llvm.template addTarget<StaticLibraryTarget>("AsmPrinter");
-    AsmPrinter += "lib/CodeGen/AsmPrinter/[^/]*"_rr;
-    AsmPrinter -= "lib/CodeGen/AsmPrinter/[^/]*\\.def"_rr;
-    AsmPrinter += DebugInfoDWARF;
-    AsmPrinter.Public += Analysis, CodeGen, DebugInfoCodeView, DebugInfoMSF,
-        MCParser;
-
-    //
-    auto &GlobalISel = llvm.template addTarget<StaticLibraryTarget>("GlobalISel");
-    GlobalISel += "lib/CodeGen/GlobalISel/.*"_rr;
-    GlobalISel.Public += TransformUtils, CodeGen;
-
-    //
-    auto &MIRParser = llvm.template addTarget<StaticLibraryTarget>("MIRParser");
-    MIRParser += "lib/CodeGen/MIRParser/.*"_rr;
-    MIRParser.Public += AsmParser, CodeGen, Core, MC;
-
-    //
-    auto &SelectionDAG = llvm.template addTarget<StaticLibraryTarget>("SelectionDAG");
-    SelectionDAG += "lib/CodeGen/SelectionDAG/.*"_rr;
-    SelectionDAG.Public += TransformUtils, CodeGen;
-
-    //
-    auto &ExecutionEngine = llvm.template addTarget<StaticLibraryTarget>("ExecutionEngine");
-    ExecutionEngine += "lib/ExecutionEngine/[^/]*"_rr;
-    ExecutionEngine.Public += Object, RuntimeDyld, Target, Core;
-
-    //
-    auto &Interpreter = llvm.template addTarget<StaticLibraryTarget>("Interpreter");
-    Interpreter += "lib/ExecutionEngine/Interpreter/.*"_rr;
-    Interpreter.Public += CodeGen, ExecutionEngine;
-
-    //
-    auto &MCJIT = llvm.template addTarget<StaticLibraryTarget>("MCJIT");
-    MCJIT += "lib/ExecutionEngine/MCJIT/.*"_rr;
-    MCJIT.Public += Object, ExecutionEngine, RuntimeDyld, Target;
-
-    //
-    auto &TargetParser = llvm.template addTarget<StaticLibraryTarget>("TargetParser");
+    auto &TargetParser = llvm.template addTarget<library_type>("TargetParser");
     TargetParser += "lib/TargetParser/[^/]*"_rr;
     TargetParser.Public += Support;
     tablegen(TargetParser, "lib/Target/ARM/ARM.td", "llvm/TargetParser/ARMTargetParserDef.inc", {"-gen-arm-target-def"}, true);
@@ -648,26 +519,198 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     tablegen(TargetParser, "lib/Target/RISCV/RISCV.td", "llvm/TargetParser/RISCVTargetParserDef.inc", {"-gen-riscv-target-def"}, true);
     tablegen(TargetParser, "lib/Target/PowerPC/PPC.td", "llvm/TargetParser/PPCGenTargetFeatures.inc", {"-gen-target-features"}, true);
 
-    auto &FrontendOffloading = llvm.template addTarget<StaticLibraryTarget>("Frontend.Offloading");
+    //
+    auto &FrontendAtomic = llvm.template addTarget<library_type>("Frontend.Atomic");
+    FrontendAtomic += "lib/Frontend/Atomic/.*"_rr;
+    FrontendAtomic.Public += Core, Analysis;
+
+    auto &FrontendOffloading = llvm.template addTarget<library_type>("Frontend.Offloading");
     FrontendOffloading += "lib/Frontend/Offloading/.*"_rr;
     FrontendOffloading.Public += Core, TransformUtils, TargetParser;
 
-    auto &FrontendDriver = llvm.template addTarget<StaticLibraryTarget>("Frontend.Driver");
+    auto &FrontendDirective = llvm.template addTarget<library_type>("Frontend.Directive");
+    FrontendDirective += "lib/Frontend/Directive/.*"_rr;
+    FrontendDirective.Public += Support;
+
+    //
+    auto &FrontendOpenMP = llvm.template addTarget<library_type>("Frontend.OpenMP");
+    FrontendOpenMP += "lib/Frontend/OpenMP/.*"_rr;
+    FrontendOpenMP.Public += TransformUtils, FrontendAtomic, FrontendOffloading, FrontendDirective;
+    tablegen(FrontendOpenMP, "include/llvm/Frontend/OpenMP/OMP.td", "llvm/Frontend/OpenMP/OMP.inc", { "-gen-directive-impl" });
+    tablegen(FrontendOpenMP, "include/llvm/Frontend/OpenMP/OMP.td", "llvm/Frontend/OpenMP/OMP.h.inc", { "-gen-directive-decl" });
+    tablegen(FrontendOpenMP, "include/llvm/Frontend/OpenMP/OMP.td", "OMP.cpp", { "-gen-directive-impl" });
+
+    auto &FrontendHLSL = llvm.template addTarget<library_type>("Frontend.HLSL");
+    FrontendHLSL += "lib/Frontend/HLSL/.*"_rr;
+    FrontendHLSL.Public += Core;
+
+    auto &FrontendOpenACC = llvm.template addTarget<library_type>("Frontend.OpenACC");
+    FrontendOpenACC += "lib/Frontend/OpenACC/.*"_rr;
+    auto &FrontendOpenACCGen = llvm.template addTarget<library_type>("Frontend.OpenACC.Gen");
+    tablegen(FrontendOpenACCGen, "include/llvm/Frontend/OpenACC/ACC.td", "llvm/Frontend/OpenACC/ACC.inc", { "-gen-directive-impl" });
+    tablegen(FrontendOpenACCGen, "include/llvm/Frontend/OpenACC/ACC.td", "llvm/Frontend/OpenACC/ACC.h.inc", { "-gen-directive-decl" });
+    FrontendOpenACC.Public += Core, FrontendOpenACCGen;
+
+    //
+    auto &Linker = llvm.template addTarget<library_type>("Linker");
+    Linker += "lib/Linker/.*"_rr;
+    Linker.Public += TransformUtils;
+
+    //
+    auto &AggressiveInstCombine = llvm.template addTarget<library_type>("AggressiveInstCombine");
+    AggressiveInstCombine += "lib/Transforms/AggressiveInstCombine/.*"_rr;
+    AggressiveInstCombine.Public += TransformUtils;
+
+    //
+    auto &InstCombine = llvm.template addTarget<library_type>("InstCombine");
+    InstCombine += "lib/Transforms/InstCombine/.*"_rr;
+    InstCombine.Public += TransformUtils;
+    //tablegen(InstCombine, "lib/Transforms/InstCombine/InstCombineTables.td", "InstCombineTables.inc", { "-gen-searchable-tables" });
+
+    //
+    auto &Instrumentation = llvm.template addTarget<library_type>("Instrumentation");
+    Instrumentation += "lib/Transforms/Instrumentation/.*"_rr;
+    Instrumentation.Public += TransformUtils;
+
+    //
+    auto &ScalarOpts = llvm.template addTarget<library_type>("ScalarOpts");
+    ScalarOpts += "lib/Transforms/Scalar/.*"_rr;
+    ScalarOpts.Public += InstCombine;
+
+    //
+    auto &Vectorize = llvm.template addTarget<library_type>("Vectorize");
+    Vectorize += "lib/Transforms/Vectorize/.*"_rr;
+    Vectorize.Public += TransformUtils, SandboxIR;
+
+    //
+    auto &ObjCARCOpts = llvm.template addTarget<library_type>("ObjCARCOpts");
+    ObjCARCOpts += "lib/Transforms/ObjCARC/.*"_rr;
+    ObjCARCOpts.Public += TransformUtils;
+
+    //
+    auto &CFGuard = llvm.template addTarget<library_type>("CFGuard");
+    CFGuard += "lib/Transforms/CFGuard/.*"_rr;
+    CFGuard.Public += Core;
+
+    //
+    auto &HipStdPar = llvm.template addTarget<library_type>("HipStdPar");
+    HipStdPar += "lib/Transforms/HipStdPar/.*"_rr;
+    HipStdPar.Public += Analysis, Core, TransformUtils;
+
+    //
+    auto &ObjectYAML = llvm.template addTarget<library_type>("ObjectYAML");
+    ObjectYAML += "lib/ObjectYAML/.*"_rr;
+    ObjectYAML.Public += DebugInfoCodeView;
+
+    //
+    auto &LibDriver = llvm.template addTarget<library_type>("LibDriver");
+    LibDriver += "lib/ToolDrivers/llvm-lib/.*"_rr;
+    LibDriver.Public += Object, Option;
+    tablegen(LibDriver, "lib/ToolDrivers/llvm-lib/Options.td", "Options.inc", { "-gen-opt-parser-defs" });
+
+    //
+    auto &IRReader = llvm.template addTarget<library_type>("IRReader");
+    IRReader += "lib/IRReader/.*"_rr;
+    IRReader.Public += AsmParser, BitReader;
+
+    //
+    auto &ipo = llvm.template addTarget<library_type>("ipo");
+    ipo += "lib/Transforms/IPO/.*"_rr;
+    ipo.Public += BitWriter, FrontendOpenMP, IRReader, InstCombine, Instrumentation, Linker,
+        Object, ScalarOpts, Vectorize;
+    // var LLVM_INSTRUMENTOR_RUNTIME_HELPER
+    ipo.configureFile("include/llvm/Transforms/IPO/InstrumentorVariables.inc.in", "llvm/Transforms/IPO/InstrumentorVariables.inc");
+
+    //
+    auto &Coroutines = llvm.template addTarget<library_type>("Coroutines");
+    Coroutines += "lib/Transforms/Coroutines/.*"_rr;
+    Coroutines.Public += ipo;
+
+    //
+    //auto &HelloWorldPass = llvm.template addTarget<library_type>("Hello");
+    //HelloWorldPass += "lib/Transforms/Hello/.*"_rr;
+    //HelloWorldPass.Public += Core;
+
+    //
+    auto &Coverage = llvm.template addTarget<library_type>("Coverage");
+    Coverage += "lib/ProfileData/Coverage/.*"_rr;
+    Coverage.Public += Object, ProfileData;
+
+    //
+    auto &Symbolize = llvm.template addTarget<library_type>("Symbolize");
+    Symbolize += "lib/DebugInfo/Symbolize/.*"_rr;
+    Symbolize.Public += Object, DebugInfoDWARF, DebugInfoPDB;
+
+    //
+    auto &RuntimeDyld = llvm.template addTarget<library_type>("RuntimeDyld");
+    RuntimeDyld += "lib/ExecutionEngine/RuntimeDyld/.*"_rr;
+    RuntimeDyld.Public += Object;
+
+    //
+    auto &Target = llvm.template addTarget<library_type>("Target");
+    Target += "lib/Target/[^/]*"_rr;
+    Target.Public += Analysis;
+
+    //
+    auto &CodeGen = llvm.template addTarget<library_type>("CodeGen");
+    CodeGen += "lib/CodeGen/[^/]*"_rr;
+    CodeGen += "lib/CodeGen/LiveDebugValues/.*"_rr;
+    CodeGen.Public += BitReader, BitWriter, ScalarOpts, Target, CodeGenTypes, CGData;
+
+    //
+    auto &AsmPrinter = llvm.template addTarget<library_type>("AsmPrinter");
+    AsmPrinter += "lib/CodeGen/AsmPrinter/[^/]*"_rr;
+    AsmPrinter -= "lib/CodeGen/AsmPrinter/[^/]*\\.def"_rr;
+    AsmPrinter += DebugInfoDWARF;
+    AsmPrinter.Public += Analysis, CodeGen, DebugInfoCodeView, DebugInfoMSF,
+        MCParser;
+
+    //
+    auto &GlobalISel = llvm.template addTarget<library_type>("GlobalISel");
+    GlobalISel += "lib/CodeGen/GlobalISel/.*"_rr;
+    GlobalISel.Public += TransformUtils, CodeGen;
+
+    //
+    auto &MIRParser = llvm.template addTarget<library_type>("MIRParser");
+    MIRParser += "lib/CodeGen/MIRParser/.*"_rr;
+    MIRParser.Public += AsmParser, CodeGen, Core, MC;
+
+    //
+    auto &SelectionDAG = llvm.template addTarget<library_type>("SelectionDAG");
+    SelectionDAG += "lib/CodeGen/SelectionDAG/.*"_rr;
+    SelectionDAG.Public += TransformUtils, CodeGen;
+
+    //
+    auto &ExecutionEngine = llvm.template addTarget<library_type>("ExecutionEngine");
+    ExecutionEngine += "lib/ExecutionEngine/[^/]*"_rr;
+    ExecutionEngine.Public += Object, RuntimeDyld, Target, Core;
+
+    //
+    auto &Interpreter = llvm.template addTarget<library_type>("Interpreter");
+    Interpreter += "lib/ExecutionEngine/Interpreter/.*"_rr;
+    Interpreter.Public += CodeGen, ExecutionEngine;
+
+    //
+    auto &MCJIT = llvm.template addTarget<library_type>("MCJIT");
+    MCJIT += "lib/ExecutionEngine/MCJIT/.*"_rr;
+    MCJIT.Public += Object, ExecutionEngine, RuntimeDyld, Target;
+
+    auto &FrontendDriver = llvm.template addTarget<library_type>("Frontend.Driver");
     FrontendDriver += "lib/Frontend/Driver/.*"_rr;
     FrontendDriver.Public += Core, Analysis;
 
     //
-    auto &WindowsDriver = llvm.template addTarget<StaticLibraryTarget>("WindowsDriver");
+    auto &WindowsDriver = llvm.template addTarget<library_type>("WindowsDriver");
     WindowsDriver += "lib/WindowsDriver/[^/]*"_rr;
     WindowsDriver.Public += TargetParser, Option;
 
     //
-    auto &OrcJIT = llvm.template addTarget<StaticLibraryTarget>("OrcJIT");
+    auto &OrcJIT = llvm.template addTarget<library_type>("OrcJIT");
     OrcJIT += "lib/ExecutionEngine/Orc/.*"_rr;
     OrcJIT.Public += Object, ExecutionEngine, RuntimeDyld, TransformUtils, WindowsDriver;
 
     //
-    auto &Passes = llvm.template addTarget<StaticLibraryTarget>("Passes");
+    auto &Passes = llvm.template addTarget<library_type>("Passes");
     Passes += "lib/Passes/.*"_rr;
     Passes -= "lib/Passes/.*\\.def"_rr;
     Passes.Public += AggressiveInstCombine, Analysis, CodeGen
@@ -675,7 +718,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         , InstCombine, Instrumentation, IRPrinter, Vectorize, ipo;
 
     //
-    auto &LTO = llvm.template addTarget<StaticLibraryTarget>("LTO");
+    auto &LTO = llvm.template addTarget<library_type>("LTO");
     LTO += "lib/LTO/.*"_rr;
     LTO.Public += Linker, ObjCARCOpts, Object, Passes;
 
@@ -684,7 +727,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
     {
         auto &d = llvm.addDirectory(dir);
 
-        auto &ATablegen = d.template addTarget<StaticLibraryTarget>("CommonTableGen");
+        auto &ATablegen = d.template addTarget<library_type>("CommonTableGen");
         if (!ATablegen.DryRun)
         {
             ATablegen.HeaderOnly = true;
@@ -741,7 +784,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         }
 
         //
-        auto &AInfo = d.template addTarget<StaticLibraryTarget>("Info");
+        auto &AInfo = d.template addTarget<library_type>("Info");
         {
             AInfo += FileRegex("lib/Target/" + dir + "/TargetInfo", std::regex(".*"), true);
             AInfo += FileRegex("lib/Target/" + dir, std::regex(".*\\.h"), true);
@@ -765,7 +808,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         };
 
         //
-        auto &AUtils = d.template addTarget<StaticLibraryTarget>("Utils");
+        auto &AUtils = d.template addTarget<library_type>("Utils");
         if (check_target(AUtils, "lib/Target/" + dir + "/Utils"))
         {
             AUtils += FileRegex("lib/Target/" + dir + "/Utils", std::regex(".*"), true);
@@ -775,7 +818,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         }
 
         //
-        auto &AAsmPrinter = d.template addTarget<StaticLibraryTarget>("AsmPrinter");
+        auto &AAsmPrinter = d.template addTarget<library_type>("AsmPrinter");
         if (check_target(AAsmPrinter, "lib/Target/" + dir + "/InstPrinter"))
         {
             AAsmPrinter += FileRegex("lib/Target/" + dir + "/InstPrinter", std::regex(".*"), true);
@@ -786,7 +829,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         }
 
         //
-        auto &ADisassembler = d.template addTarget<StaticLibraryTarget>("Disassembler");
+        auto &ADisassembler = d.template addTarget<library_type>("Disassembler");
         if (check_target(ADisassembler, "lib/Target/" + dir + "/Disassembler"))
         {
             ADisassembler += FileRegex("lib/Target/" + dir + "/Disassembler", std::regex(".*"), true);
@@ -796,7 +839,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         }
 
         //
-        auto &AAsmParser = d.template addTarget<StaticLibraryTarget>("AsmParser");
+        auto &AAsmParser = d.template addTarget<library_type>("AsmParser");
         if (check_target(AAsmParser, "lib/Target/" + dir + "/AsmParser"))
         {
             AAsmParser += FileRegex("lib/Target/" + dir + "/AsmParser", std::regex(".*"), true);
@@ -806,7 +849,7 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         }
 
         //
-        auto &ADesc = d.template addTarget<StaticLibraryTarget>("Desc");
+        auto &ADesc = d.template addTarget<library_type>("Desc");
         {
             ADesc += FileRegex("lib/Target/" + dir + "/MCTargetDesc", std::regex(".*"), true);
             ADesc.Public += IncludeDirectory{ "lib/Target/" + dir };
@@ -819,10 +862,10 @@ void build_llvm(auto &llvm_project, LlvmTargets &targets)
         }
 
         //
-        auto &ACodeGen = d.template addTarget<StaticLibraryTarget>("CodeGen");
+        auto &ACodeGen = d.template addTarget<library_type>("CodeGen");
         {
             ACodeGen += FileRegex("lib/Target/" + dir, std::regex(".*"), false);
-            if (dir == "AArch64" || dir == "PowerPC" || dir == "RISCV" || dir == "BPF" || dir == "X86") {
+            if (dir == "AArch64" || dir == "PowerPC" || dir == "RISCV" || dir == "BPF" || dir == "X86" || dir == "WebAssembly") {
                 ACodeGen += FileRegex("lib/Target/" + dir + "/GISel", std::regex(".*"), false);
             }
             ACodeGen.AllowEmptyRegexes = true;
@@ -845,13 +888,16 @@ void build_clang(auto &llvm_project, LlvmTargets &targets)
 {
     auto &clang = llvm_project.addDirectory("clang");
 
-    auto &Support = clang.template addTarget<StaticLibraryTarget>("Support");
+    auto setup = [](auto &t) {
+        t.Protected += sw::Static, "CLANG_BUILD_STATIC"_def;
+        t.Protected += sw::Shared, "CLANG_EXPORTS"_def;
+    };
+
+    auto &Support = clang.template addTarget<library_type>("Support");
+    setup(Support);
     Support += "include/clang/Support/.*"_rr;
     Support += "lib/Support/.*"_rr;
     Support.Public += Support.constructThisPackageDependency("llvm_project.llvm.Support");
-
-    Support.Protected += sw::Static, "CLANG_BUILD_STATIC"_def;
-    Support.Protected += sw::Shared, "CLANG_EXPORTS"_def;
 
     auto &CUTablegen = clang.template addTarget<ExecutableTarget>("TableGen");
     CUTablegen += "utils/TableGen/.*"_rr;
@@ -894,8 +940,9 @@ void build_clang(auto &llvm_project, LlvmTargets &targets)
         });
     };
 
-    auto &Basic = clang.template addTarget<StaticLibraryTarget>("Basic");
+    auto &Basic = clang.template addTarget<library_type>("Basic");
     {
+        setup(Basic);
         Basic += "include/.*"_rr;
         Basic += "lib/Basic/.*"_rr;
         Basic.Public += "include"_idir;
@@ -1123,10 +1170,14 @@ void build_clang(auto &llvm_project, LlvmTargets &targets)
             "clang/StaticAnalyzer/Checkers/Checkers.inc", { "-gen-clang-sa-checkers" }, true);
     }
 
-    auto &Driver = clang.template addTarget<StaticLibraryTarget>("Driver");
+    auto &Options = clang.template addTarget<library_type>("Options");
+    Options += "lib/Options/.*"_rr;
+    Options.Public += Basic;
+
+    auto &Driver = clang.template addTarget<library_type>("Driver");
     Driver += "lib/Driver/.*"_rr;
     Driver += "lib/Driver"_idir;
-    Driver.Public += Basic;
+    Driver.Public += Options;
     if (Driver.getBuildSettings().TargetOS.Type == OSType::Windows)
     {
         Driver.Public += "comsuppw.lib"_slib;
@@ -1135,35 +1186,39 @@ void build_clang(auto &llvm_project, LlvmTargets &targets)
         Driver.Public += "version.lib"_slib;
     }
 
-    auto &Lex = clang.template addTarget<StaticLibraryTarget>("Lex");
+    auto &Lex = clang.template addTarget<library_type>("Lex");
     Lex += "lib/Lex/.*"_rr;
     Lex.Public += Basic;
 
-    auto &APINotes = clang.template addTarget<StaticLibraryTarget>("APINotes");
+    auto &APINotes = clang.template addTarget<library_type>("APINotes");
     APINotes += "lib/APINotes/.*"_rr;
     APINotes.Public += Basic;
     APINotes.Public +=
         APINotes.constructThisPackageDependency("llvm_project.llvm.BitReader")
         ;
 
-    auto &Rewrite = clang.template addTarget<StaticLibraryTarget>("Rewrite");
+    auto &Rewrite = clang.template addTarget<library_type>("Rewrite");
     Rewrite += "lib/Rewrite/.*"_rr;
     Rewrite.Public += Lex;
 
-    auto &AST = clang.template addTarget<StaticLibraryTarget>("AST");
+    auto &AST = clang.template addTarget<library_type>("AST");
     AST += "lib/AST/.*"_rr;
     AST.Public += Lex, AST.constructThisPackageDependency("llvm_project.llvm.BinaryFormat");
     clang_tablegen(AST, "lib/AST/ByteCode/Opcodes.td", "Opcodes.inc", { "-gen-clang-opcodes" }, true);
 
-    auto &ASTMatchers = clang.template addTarget<StaticLibraryTarget>("AST.Matchers");
+    auto &ASTMatchers = clang.template addTarget<library_type>("AST.Matchers");
     ASTMatchers += "lib/ASTMatchers/[^/]*"_rr;
     ASTMatchers.Public += AST;
 
-    auto &Edit = clang.template addTarget<StaticLibraryTarget>("Edit");
+    auto &UnifiedSymbolResolution = clang.template addTarget<library_type>("UnifiedSymbolResolution");
+    UnifiedSymbolResolution += "lib/UnifiedSymbolResolution/.*"_rr;
+    UnifiedSymbolResolution.Public += AST;
+
+    auto &Edit = clang.template addTarget<library_type>("Edit");
     Edit += "lib/Edit/.*"_rr;
     Edit.Public += AST;
 
-    auto &Clang_Analysis = clang.template addTarget<StaticLibraryTarget>("Analysis");
+    auto &Clang_Analysis = clang.template addTarget<library_type>("Analysis");
     Clang_Analysis += "lib/Analysis/.*"_rr;
     Clang_Analysis.Public += AST;
     {
@@ -1179,21 +1234,34 @@ void build_clang(auto &llvm_project, LlvmTargets &targets)
         //add_custom_target(clangAnalysisFlowSensitiveResources DEPENDS HTMLLogger.inc)
     }
 
-    auto &Sema = clang.template addTarget<StaticLibraryTarget>("Sema");
+    auto &Sema = clang.template addTarget<library_type>("Sema");
     Sema += "lib/Sema/.*"_rr;
     Sema.Public += Clang_Analysis, Edit, Support;
     clang_tablegen(Sema, "lib/Sema/OpenCLBuiltins.td", "OpenCLBuiltins.inc", { "-gen-clang-opencl-builtins" }, true);
     Sema += Sema.constructThisPackageDependency("llvm_project.llvm.Frontend.OpenACC.Gen");
 
-    auto &Parse = clang.template addTarget<StaticLibraryTarget>("Parse");
+    auto &ScalableStaticAnalysisCore = clang.template addTarget<library_type>("ScalableStaticAnalysis.Core");
+    ScalableStaticAnalysisCore += "lib/ScalableStaticAnalysis/Core/.*"_rr;
+    ScalableStaticAnalysisCore.Public += UnifiedSymbolResolution;
+
+    auto &ScalableStaticAnalysisAnalyses = clang.template addTarget<library_type>("ScalableStaticAnalysis.Analyses");
+    ScalableStaticAnalysisAnalyses += "lib/ScalableStaticAnalysis/Analyses/.*"_rr;
+    ScalableStaticAnalysisAnalyses += "lib/ScalableStaticAnalysis/Analyses"_idir;
+    ScalableStaticAnalysisAnalyses.Public += ScalableStaticAnalysisCore, Clang_Analysis;
+
+    auto &ScalableStaticAnalysisTool = clang.template addTarget<library_type>("ScalableStaticAnalysis.Tool");
+    ScalableStaticAnalysisTool += "lib/ScalableStaticAnalysis/Tool/.*"_rr;
+    ScalableStaticAnalysisTool.Public += ScalableStaticAnalysisCore;
+
+    auto &Parse = clang.template addTarget<library_type>("Parse");
     Parse += "lib/Parse/.*"_rr;
     Parse.Public += Sema;
 
-    auto &Serialization = clang.template addTarget<StaticLibraryTarget>("Serialization");
+    auto &Serialization = clang.template addTarget<library_type>("Serialization");
     Serialization += "lib/Serialization/.*"_rr;
     Serialization.Public += Sema;
 
-    auto &Frontend = clang.template addTarget<StaticLibraryTarget>("Frontend");
+    auto &Frontend = clang.template addTarget<library_type>("Frontend");
     Frontend += "lib/Frontend/[^/]*"_rr;
     Frontend.Public += Serialization, Parse, Driver,
         Frontend.constructThisPackageDependency("llvm_project.llvm.BitReader"),
@@ -1201,49 +1269,70 @@ void build_clang(auto &llvm_project, LlvmTargets &targets)
         Frontend.constructThisPackageDependency("llvm_project.llvm.ProfileData")
         ;
 
-    auto &RewriteFrontend = clang.template addTarget<StaticLibraryTarget>("RewriteFrontend");
+    auto &ScalableStaticAnalysisFrontend = clang.template addTarget<library_type>("ScalableStaticAnalysis.Frontend");
+    ScalableStaticAnalysisFrontend += "lib/ScalableStaticAnalysis/Frontend/.*"_rr;
+    ScalableStaticAnalysisFrontend.Public += ScalableStaticAnalysisAnalyses, Frontend;
+
+    auto &RewriteFrontend = clang.template addTarget<library_type>("RewriteFrontend");
     RewriteFrontend += "lib/Frontend/Rewrite/.*"_rr;
     RewriteFrontend.Public += Frontend, Rewrite;
 
-    auto &FrontendTool = clang.template addTarget<StaticLibraryTarget>("FrontendTool");
-    FrontendTool += "lib/FrontendTool/[^/]*"_rr;
-    FrontendTool.Public += Basic;
-    //FrontendTool.Public += FrontendTool.constructThisPackageDependency("llvm_project.llvm.Frontend.OpenMP");
-
-    auto &ToolingCore = clang.template addTarget<StaticLibraryTarget>("Tooling.Core");
+    auto &ToolingCore = clang.template addTarget<library_type>("Tooling.Core");
     ToolingCore += "lib/Tooling/Core/.*"_rr;
     ToolingCore.Public += Rewrite, AST;
 
-    auto &ToolingInclusions = clang.template addTarget<StaticLibraryTarget>("Tooling.Inclusions");
+    auto &ToolingInclusions = clang.template addTarget<library_type>("Tooling.Inclusions");
     ToolingInclusions += "lib/Tooling/Inclusions/.*"_rr;
     ToolingInclusions.Public += ToolingCore;
 
-    auto &Format = clang.template addTarget<StaticLibraryTarget>("Format");
+    auto &ScalableStaticAnalysisSourceTransformation = clang.template addTarget<library_type>("ScalableStaticAnalysis.SourceTransformation");
+    ScalableStaticAnalysisSourceTransformation += "lib/ScalableStaticAnalysis/SourceTransformation/.*"_rr;
+    ScalableStaticAnalysisSourceTransformation.Public += ScalableStaticAnalysisCore, ToolingCore;
+
+    auto &FrontendTool = clang.template addTarget<library_type>("FrontendTool");
+    FrontendTool += "lib/FrontendTool/[^/]*"_rr;
+    FrontendTool.Public += Basic,
+        ScalableStaticAnalysisAnalyses,
+        ScalableStaticAnalysisFrontend,
+        ScalableStaticAnalysisTool,
+        ScalableStaticAnalysisSourceTransformation
+        ;
+    //FrontendTool.Public += FrontendTool.constructThisPackageDependency("llvm_project.llvm.Frontend.OpenMP");
+
+    auto &Format = clang.template addTarget<library_type>("Format");
     Format += "lib/Format/.*"_rr;
     Format.Public += ToolingInclusions;
 
-    auto &Tooling = clang.template addTarget<StaticLibraryTarget>("Tooling");
+    auto &DependencyScanning = clang.template addTarget<library_type>("DependencyScanning");
+    DependencyScanning += "lib/DependencyScanning/.*"_rr;
+    DependencyScanning.Public += Frontend;
+
+    auto &Tooling = clang.template addTarget<library_type>("Tooling");
     Tooling += "lib/Tooling/.*"_r;
-    Tooling.Public += ToolingCore, Frontend, Format, ASTMatchers;
+    Tooling.Public += ToolingCore, Frontend, Format, ASTMatchers, DependencyScanning;
     // TODO: implement real preproc in release mode
     //Tooling.configureFile("lib/Tooling/EmptyNodeIntrospection.inc.in", "clang/Tooling/NodeIntrospection.inc");
 
-    auto &Index = clang.template addTarget<StaticLibraryTarget>("Index");
+    auto &Index = clang.template addTarget<library_type>("Index");
     Index += "lib/Index/.*"_rr;
-    Index.Public += ToolingCore, Format, Frontend, Rewrite;
+    Index.Public += ToolingCore, Format, Frontend, Rewrite, UnifiedSymbolResolution;
 
-    auto &ExtractAPI = clang.template addTarget<StaticLibraryTarget>("ExtractAPI");
+    auto &InstallAPI = clang.template addTarget<library_type>("InstallAPI");
+    InstallAPI += "lib/InstallAPI/.*"_rr;
+    InstallAPI.Public += AST;
+
+    auto &ExtractAPI = clang.template addTarget<library_type>("ExtractAPI");
     ExtractAPI += "lib/ExtractAPI/.*"_rr;
-    ExtractAPI.Public += Frontend, Rewrite;
+    ExtractAPI.Public += Frontend, Rewrite, UnifiedSymbolResolution, InstallAPI;
 
-    auto &Clang_CodeGen = clang.template addTarget<StaticLibraryTarget>("CodeGen");
+    auto &Clang_CodeGen = clang.template addTarget<library_type>("CodeGen");
     Clang_CodeGen += "lib/CodeGen/.*"_rr;
     Clang_CodeGen.Public += "include"_idir;
     Clang_CodeGen += "lib/CodeGen"_idir;
     Clang_CodeGen.Public += Frontend;
-    for (auto d : { "Analysis", "BitReader", "BitWriter", "Core",
+    for (auto d : { "ABI", "Analysis", "BitReader", "BitWriter", "CodeGen", "Core",
         "Coroutines", "Coverage", "Frontend.OpenMP", "Frontend.Offloading", "Frontend.Driver", "ipo", "IRReader", "InstCombine", "Instrumentation", "LTO",
-        "Linker", "MC", "ObjCARCOpts", "Object", "Passes", "ProfileData", "ScalarOpts",
+        "Linker", "MC", "ObjCARCOpts", "Object", "Passes", "Plugins", "ProfileData", "ScalarOpts",
         "Support", "Target", "TransformUtils", "HipStdPar" })
     {
         Clang_CodeGen.Public += Clang_CodeGen.constructThisPackageDependency("llvm_project.llvm."s + d);
